@@ -2,7 +2,7 @@
 # requires-python = ">=3.14"
 # dependencies = [
 #     "anndata>=0.13.4",
-#     "marimo>=0.23.3",
+#     "marimo>=0.23.11",
 #     "matplotlib>=3.11.2",
 #     "numpy>=2.5.5",
 #     "pandas>=3.1.1",
