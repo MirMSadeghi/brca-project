@@ -9,6 +9,7 @@
 #     "plotly>=7.2.0",
 #     "pylimma>=0.3.0",
 #     "scikit-learn>=1.9.1",
+#     "scipy>=1.18.1",
 #     "seaborn>=0.13.2",
 # ]
 # ///
@@ -32,7 +33,7 @@ def _():
     from itertools import combinations
     import plotly.express as px
 
-    PROJECT_ROOT = "/Users/mahdyar/uniproject"
+    PROJECT_ROOT = "/Users/mahdyar/uniproject/uniproject-code"
     DATA_FILE = PROJECT_ROOT + "/Processed/tcga_brca.h5ad"
     return DATA_FILE, ad, combinations, mo, np, pd, pl, plt, px, sk
 
@@ -366,6 +367,150 @@ def _(contrast_names, np, plt, volcano_table):
     volcano_grid.supylabel("-log10 p-value")
     volcano_grid.tight_layout()
     volcano_grid
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## Compare limmaN with the PAM50 genes
+
+    How many of the genes limma picked are also in the published PAM50 panel, and is that more than we would get by chance? We check this for limma10, limma20 and limma50.
+
+    - **Observed vs expected overlap**: the expected overlap is what we would see if limma picked the same number of genes at random from the universe: (genes selected) × (PAM50 genes in the universe) / (genes in the universe). Observed divided by expected is the **fold enrichment**.
+    - **Fisher's exact test** (`alternative="greater"`): the probability of an overlap at least this big if the selection were random. A small p-value means the overlap is bigger than chance. The **odds ratio** (a·d)/(b·c) is above 1 when PAM50 genes are more likely to be selected than other genes.
+    - **Jaccard index**: the overlap divided by the number of genes in either set, a / (a + b + c). 1 means the two sets are identical and 0 means they share nothing. It stays small when one set is much bigger than the other, even if the smaller set sits fully inside the bigger one.
+    """)
+    return
+
+
+@app.cell
+def _():
+    from scipy import stats
+    # The 50 PAM50 genes, by gene symbol.
+    # Source: `pam50$centroids.map` in the genefu R/Bioconductor package
+    # (https://github.com/bhklab/genefu, file data/pam50.rda), which holds the PAM50
+    # centroids published with Parker et al. 2009, J Clin Oncol 27:1160-1167 (online appendix).
+    # genefu still uses three old gene symbols that our data (GENCODE v36) renamed.
+    # Same genes, same Entrez IDs:
+    #   CDCA1 -> NUF2 (83540), KNTC2 -> NDC80 (10403), ORC6L -> ORC6 (23594)
+    PAM50_GENE_SYMBOLS = sorted("""
+        ACTR3B ANLN BAG1 BCL2 BIRC5 BLVRA CCNB1 CCNE1 CDC20 CDC6 CDH3 CENPF CEP55 CXXC5
+        EGFR ERBB2 ESR1 EXO1 FGFR4 FOXA1 FOXC1 GPR160 GRB7 KIF2C KRT14 KRT17 KRT5 MAPT
+        MDM2 MELK MIA MKI67 MLPH MMP11 MYBL2 MYC NAT1 NDC80 NUF2 ORC6 PGR PHGDH PTTG1
+        RRM2 SFRP1 SLC39A6 TMEM45B TYMS UBE2C UBE2T
+    """.split())
+    assert len(PAM50_GENE_SYMBOLS) == 50
+    return PAM50_GENE_SYMBOLS, stats
+
+
+@app.cell
+def _(PAM50_GENE_SYMBOLS, mo, pd, train_adata, train_expressions, train_log):
+    # the universe: every gene that went into limma (Ensembl IDs)
+    limma_universe = pd.Index(train_expressions.columns)
+
+    # find the PAM50 symbols in our gene table (its index is the Ensembl ID)
+    pam50_lookup = train_adata.var.loc[
+        train_adata.var["gene_name"].isin(PAM50_GENE_SYMBOLS), ["gene_name", "gene_type"]
+    ].copy()
+    assert pam50_lookup["gene_name"].is_unique  # each PAM50 symbol matches only one Ensembl ID
+    pam50_lookup["in_universe"] = pam50_lookup.index.isin(limma_universe)
+    # training mean of log2(TPM + 1); empty for a gene that is not protein-coding
+    pam50_lookup["train_mean"] = train_log.reindex(columns=pam50_lookup.index).mean()
+
+    # the Ensembl IDs of the PAM50 genes we compare against
+    pam50_ids = pam50_lookup.index[pam50_lookup["in_universe"]]
+
+    # list the PAM50 genes we had to drop, and why
+    _dropped = []
+    for _symbol in sorted(set(PAM50_GENE_SYMBOLS) - set(pam50_lookup["gene_name"])):
+        _dropped.append(f"- **{_symbol}**: not found in our gene table")
+    for _row in pam50_lookup[~pam50_lookup["in_universe"]].itertuples():
+        if _row.gene_type != "protein_coding":
+            _dropped.append(f"- **{_row.gene_name}**: not a protein-coding gene")
+        else:
+            _dropped.append(
+                f"- **{_row.gene_name}**: expressed too low "
+                f"(training mean log2(TPM + 1) = {_row.train_mean:.2f}, below 1)"
+            )
+
+    mo.md(
+        f"**{len(pam50_ids)} of {len(PAM50_GENE_SYMBOLS)}** PAM50 genes are in the limma universe "
+        f"of {len(limma_universe):,} genes."
+        + ("\n\nDropped:\n\n" + "\n".join(_dropped) if _dropped else "")
+    )
+    return limma_universe, pam50_ids
+
+
+@app.cell
+def _(limma_universe, pam50_ids, pd, stats, train_adata):
+    # all the overlap numbers for one selected gene set (a list of Ensembl IDs) against PAM50
+    def compare_with_pam50(selected_ids):
+        universe = set(limma_universe)
+        selected = set(selected_ids)
+        pam50 = set(pam50_ids)
+        assert selected <= universe  # limma can only select genes it was given
+
+        # the four boxes of the 2x2 table
+        overlap = len(selected & pam50)           # a: selected and in PAM50
+        selected_only = len(selected - pam50)     # b: selected, not in PAM50
+        pam50_only = len(pam50 - selected)        # c: in PAM50, not selected
+        neither = len(universe - selected - pam50)  # d: all the other genes
+        contingency = pd.DataFrame(
+            [[overlap, selected_only], [pam50_only, neither]],
+            index=["selected by limma", "not selected"],
+            columns=["in PAM50", "not in PAM50"],
+        )
+
+        # one-sided Fisher's exact test: is the overlap bigger than chance?
+        fisher = stats.fisher_exact(contingency.to_numpy(), alternative="greater")
+
+        # the overlap we would expect if limma picked its genes at random from the universe
+        expected = len(selected) * len(pam50) / len(universe)
+
+        return {
+            "contingency": contingency,
+            "genes selected": len(selected),
+            "observed overlap": overlap,
+            "expected overlap": expected,
+            "fold enrichment": overlap / expected,
+            "odds ratio": fisher.statistic,
+            "Fisher p-value": fisher.pvalue,
+            "Jaccard index": overlap / len(selected | pam50),
+            "shared genes": sorted(train_adata.var.loc[list(selected & pam50), "gene_name"]),
+        }
+
+    return (compare_with_pam50,)
+
+
+@app.cell
+def _(compare_with_pam50, limma_n):
+    # run the comparison for each gene set, using limma_n from the limmaN section above
+    # (add 100 or 200 to the list to compare bigger sets too)
+    PAM50_COMPARISON_N = [10, 20, 50]
+    pam50_comparisons = {f"limma{n}": compare_with_pam50(limma_n(n)) for n in PAM50_COMPARISON_N}
+    return (pam50_comparisons,)
+
+
+@app.cell
+def _(pam50_comparisons, pd):
+    # one row per gene set: the overlap with PAM50 and the statistics that test it
+    pam50_overlap_summary = pd.DataFrame([
+        {
+            "gene set": name,
+            "genes selected": result["genes selected"],
+            "observed overlap": result["observed overlap"],
+            "expected overlap": round(result["expected overlap"], 2),
+            "fold enrichment": round(result["fold enrichment"], 1),
+            "odds ratio": round(result["odds ratio"], 1),
+            "Fisher p-value (one-sided)": f"{result['Fisher p-value']:.1e}",
+            "Jaccard index": round(result["Jaccard index"], 3),
+            # the names of the genes counted in "observed overlap"
+            "shared genes": ", ".join(result["shared genes"]) or "none",
+        }
+        for name, result in pam50_comparisons.items()
+    ]).set_index("gene set")
+    pam50_overlap_summary
     return
 
 

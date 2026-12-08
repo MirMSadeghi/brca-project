@@ -20,6 +20,14 @@ __generated_with = "0.25.2"
 app = marimo.App()
 
 
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    # Hierarchical clustering to reproduce PAM50
+    """)
+    return
+
+
 @app.cell
 def _():
     import marimo as mo
@@ -35,13 +43,29 @@ def _():
     import plotly.express as px
     from scipy.cluster import hierarchy
     from scipy.spatial.distance import pdist
+    from scipy.stats import norm
+    from sklearn.cluster import KMeans
+    from sklearn.model_selection import train_test_split
 
-    return ad, hierarchy, io, mo, np, pd, pdist, plt, sns
+    return (
+        KMeans,
+        ad,
+        hierarchy,
+        io,
+        mo,
+        norm,
+        np,
+        pd,
+        pdist,
+        plt,
+        sns,
+        train_test_split,
+    )
 
 
 @app.cell
 def _(ad):
-    PROJECT_ROOT = "/Users/mahdyar/uniproject"
+    PROJECT_ROOT = "/Users/mahdyar/uniproject/uniproject-code"
     DATA_FILE = PROJECT_ROOT + "/Processed/tcga_brca.h5ad"
     MIN_MEAN_LOG2_TPM = 1.0
     N_TOP_GENES = 2000
@@ -57,11 +81,8 @@ def _(mo):
     ## Data pipeline
 
     ### Variable Table
-    What each variable changes to after each step of the pipeline. This is useful for debugging and understanding the pipeline.
+    What each variable changes to after each step of the pipeline.
 
-    Read it top to bottom: each row says what is new compared with the row above.
-    Shapes are rows × columns, where rows are expression files (samples) and columns are genes.
-    Numbers come from a run on 2026-12-01 with `MIN_MEAN_LOG2_TPM = 1.0` and `N_TOP_GENES = 2000`.
 
     | # | Variable | Kind | Shape | What changed from the previous variable |
     |---|---|---|---|---|
@@ -287,10 +308,6 @@ def _(
     heatmap_grid.ax_heatmap.set_xlabel(f"{centered_data.shape[1]} most variable genes")
     heatmap_grid.ax_heatmap.set_ylabel(f"{centered_data.shape[0]} samples")
 
-    # marimo would draw this figure at double resolution (about 7.4 MB), which is
-    # over its output size limit. Save it ourselves at normal resolution (about 3 MB)
-    # and show that image instead. The heatmap has 1,193 rows, more than the screen
-    # has pixels, so nothing visible is lost.
     _image_buffer = io.BytesIO()
     heatmap_grid.figure.savefig(_image_buffer, format="png", dpi=100, bbox_inches="tight")
     plt.close(heatmap_grid.figure)   # free the figure's memory; we only need the image
@@ -337,6 +354,307 @@ def _(mo, pd, sample_clusters, samples):
         style_cell=green_by_percent,
         selection=None,
         show_column_summaries=False,
+    )
+    return (green_by_percent,)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## SigClust on 200 training tumours (Parker et al. 2009 style)
+
+    Parker et al. clustered 189 tumours (median-centred genes, Pearson correlation,
+    average linkage) and then "analyzed the sample dendrogram using SigClust" to find
+    which clusters are real. The samples inside real clusters became the **prototype**
+    samples used to train PAM50.
+
+    We copy that design on **200 tumours**. With all 971 tumours SigClust calls almost
+    every split significant (tiny differences become detectable with many samples), so
+    the tree breaks into many small groups. 200 is close to the paper's 189.
+
+    The 200 tumours come only from the **training split** of `feature_selection.py`,
+    so the test patients stay unseen.
+
+    Steps:
+
+    1. Pick 200 training tumours, keeping the subtype proportions.
+    2. Choose the 2,000 most variable genes on those 200 and median-centre them.
+    3. Build the sample tree (Pearson correlation distance, average linkage).
+    4. Walk the tree from the top with SigClust (rules below).
+    5. Compare the final groups with PAM50 and pick the prototype samples.
+
+    The paper's exact SigClust settings are in an online appendix we do not have, so the
+    rules here are our reconstruction.
+    """)
+    return
+
+
+@app.cell
+def _():
+    N_SIGCLUST_SAMPLES = 200        # how many training tumours to cluster
+    N_SIGCLUST_SIMULATIONS = 100    # simulated "one group" datasets per SigClust test
+    SIGCLUST_ALPHA = 0.05           # overall false-split rate for the whole tree
+    SIGCLUST_MIN_SIZE = 5           # branches smaller than this are not tested
+    SIGCLUST_SEED = 0               # makes the sample choice and simulations repeatable
+    return (
+        N_SIGCLUST_SAMPLES,
+        N_SIGCLUST_SIMULATIONS,
+        SIGCLUST_ALPHA,
+        SIGCLUST_MIN_SIZE,
+        SIGCLUST_SEED,
+    )
+
+
+@app.cell
+def _(N_SIGCLUST_SAMPLES, SIGCLUST_SEED, samples, train_test_split):
+    # Same split as feature_selection.py: same samples, same settings, so the same
+    # 776 training and 195 test tumours. Only the training tumours are used here.
+    sigclust_train_ids, _test_ids = train_test_split(
+        samples.obs_names,
+        test_size=0.2,
+        stratify=samples.obs["pam50"],
+        random_state=42,
+    )
+
+    # 200 of the training tumours, keeping each subtype's share the same
+    sigclust_ids, _other_train_ids = train_test_split(
+        sigclust_train_ids,
+        train_size=N_SIGCLUST_SAMPLES,
+        stratify=samples.obs.loc[sigclust_train_ids, "pam50"],
+        random_state=SIGCLUST_SEED,
+    )
+
+    sigclust_pam50 = samples.obs.loc[sigclust_ids, "pam50"].astype("string")
+    sigclust_pam50.value_counts().rename("tumours")
+    return sigclust_ids, sigclust_pam50
+
+
+@app.cell
+def _(
+    MIN_MEAN_LOG2_TPM,
+    N_TOP_GENES,
+    hierarchy,
+    log2_tpm,
+    pdist,
+    sigclust_ids,
+):
+    # Same gene steps as above, but computed on the 200 tumours only
+    sigclust_log2_tpm = log2_tpm.loc[sigclust_ids]
+    sigclust_expressed = sigclust_log2_tpm.loc[:, sigclust_log2_tpm.mean(axis=0) > MIN_MEAN_LOG2_TPM]
+    sigclust_genes = (
+        sigclust_expressed.var(axis=0).sort_values(ascending=False).head(N_TOP_GENES).index
+    )
+
+    # Median-centre each gene, then build the sample tree
+    sigclust_data = sigclust_expressed[sigclust_genes] - sigclust_expressed[sigclust_genes].median(axis=0)
+    sigclust_linkage = hierarchy.linkage(
+        pdist(sigclust_data, metric="correlation"), method="average"
+    )
+    sigclust_data.shape
+    return sigclust_data, sigclust_linkage
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### How SigClust works
+
+    SigClust (Liu et al. 2008) asks: *is this set of samples really more than one group?*
+
+    1. **Statistic.** Split the samples into 2 with k-means and compute the
+       **cluster index** = spread inside the two halves ÷ total spread.
+       Low means a clean split (0.85 means the split explains 15% of the spread).
+    2. **Null model.** One bell-shaped (Gaussian) cloud with the same shape as the data:
+       its spread in each direction matches the data's, but never below the background
+       noise level, which is estimated from all values in the data.
+    3. **Simulate.** Draw many datasets of the same size from that one cloud and compute
+       the cluster index of each. If the real index is lower than almost all of them,
+       the split is real. The p-value comes from a normal curve fitted to the simulated
+       indexes, as in the paper.
+
+    **Walking the tree.** Start at the top. If a node is significant, go down into its
+    two branches and test each; if not, the node is one final group. Branches smaller
+    than `SIGCLUST_MIN_SIZE` are not tested and their samples stay unassigned.
+    Smaller nodes need a smaller p-value: `SIGCLUST_ALPHA × (node size − 1) / (all samples − 1)`.
+    This keeps the chance of any false split in the whole tree below `SIGCLUST_ALPHA`
+    (the rule used by the `sigclust2` package, Kimes et al. 2017).
+    """)
+    return
+
+
+@app.cell
+def _(KMeans, hierarchy, norm, np, pd):
+    def two_means_index(data, n_init, seed):
+        # Split into 2 groups with k-means; return spread inside groups / total spread
+        kmeans = KMeans(n_clusters=2, n_init=n_init, random_state=seed).fit(data)
+        total_spread = ((data - data.mean(axis=0)) ** 2).sum()
+        return kmeans.inertia_ / total_spread
+
+
+    def sigclust_test(data, n_simulations, rng):
+        # Returns the cluster index of the real data and its p-values
+        data = np.asarray(data, dtype=float)
+        n_samples, n_genes = data.shape
+        observed = two_means_index(data, n_init=10, seed=int(rng.integers(1_000_000)))
+
+        # Background noise: a robust standard deviation of all values (MAD / 0.6745)
+        noise_sd = np.median(np.abs(data - np.median(data))) / 0.6745
+
+        # Spread of the data in each of its main directions (from the SVD).
+        # The null cloud copies these, but never goes below the noise level.
+        singular_values = np.linalg.svd(data - data.mean(axis=0), compute_uv=False)
+        data_spread = singular_values**2 / (n_samples - 1)
+        null_spread = np.full(n_genes, noise_sd**2)
+        null_spread[: len(data_spread)] = np.maximum(data_spread, noise_sd**2)
+
+        # Simulate datasets from one Gaussian cloud and compute their cluster index
+        simulated = np.array([
+            two_means_index(
+                rng.standard_normal((n_samples, n_genes)) * np.sqrt(null_spread),
+                n_init=3,
+                seed=int(rng.integers(1_000_000)),
+            )
+            for _ in range(n_simulations)
+        ])
+
+        p_empirical = np.mean(simulated <= observed)   # share of simulations at least as clean
+        p_gaussian = norm.cdf(observed, simulated.mean(), simulated.std(ddof=1))
+        return observed, p_empirical, p_gaussian
+
+
+    def run_sigclust_on_tree(linkage, data, alpha, min_size, n_simulations, seed):
+        # Walk the tree from the top and return (one row per test, group of each sample).
+        # Group 0 means "unassigned": the sample sits in a branch too small to test.
+        data = np.asarray(data, dtype=float)
+        n_samples = data.shape[0]
+        rng = np.random.default_rng(seed)
+        tests = []
+        groups = np.zeros(n_samples, dtype=int)
+
+        def visit(node):
+            members = node.pre_order()   # row positions of the samples under this node
+            if len(members) < min_size:
+                return                   # too small: leave unassigned
+            observed, p_empirical, p_gaussian = sigclust_test(data[members], n_simulations, rng)
+            cutoff = alpha * (len(members) - 1) / (n_samples - 1)
+            is_split = p_gaussian < cutoff
+            tests.append({
+                "node_id": node.id,
+                "samples": len(members),
+                "cluster_index": observed,
+                "p_empirical": p_empirical,
+                "p_gaussian": p_gaussian,
+                "cutoff": cutoff,
+                "split": is_split,
+            })
+            if is_split:
+                visit(node.get_left())
+                visit(node.get_right())
+            else:
+                groups[members] = groups.max() + 1   # a final group
+
+        visit(hierarchy.to_tree(linkage))
+        return pd.DataFrame(tests), groups
+
+    return (run_sigclust_on_tree,)
+
+
+@app.cell
+def _(
+    N_SIGCLUST_SIMULATIONS,
+    SIGCLUST_ALPHA,
+    SIGCLUST_MIN_SIZE,
+    SIGCLUST_SEED,
+    pd,
+    run_sigclust_on_tree,
+    sigclust_data,
+    sigclust_linkage,
+):
+    # About 10 seconds
+    sigclust_tests, _groups = run_sigclust_on_tree(
+        sigclust_linkage,
+        sigclust_data,
+        alpha=SIGCLUST_ALPHA,
+        min_size=SIGCLUST_MIN_SIZE,
+        n_simulations=N_SIGCLUST_SIMULATIONS,
+        seed=SIGCLUST_SEED,
+    )
+    sigclust_groups = pd.Series(_groups, index=sigclust_data.index, name="group")
+
+    # One row per test, from the top of the tree down
+    sigclust_tests
+    return (sigclust_groups,)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### Final groups against PAM50
+    Each row is one final group (with its size) and adds up to 100%.
+    "Unassigned" are samples in branches too small to test.
+    """)
+    return
+
+
+@app.cell
+def _(green_by_percent, mo, pd, sigclust_groups, sigclust_pam50):
+    sigclust_vs_pam50_percent = pd.crosstab(sigclust_groups, sigclust_pam50, normalize="index") * 100
+
+    # Groups 1, 2, 3 … in order, then the unassigned samples (group 0) last
+    sigclust_vs_pam50_percent = sigclust_vs_pam50_percent.loc[
+        sorted(sigclust_vs_pam50_percent.index, key=lambda g: (g == 0, g))
+    ]
+
+    # Row labels such as "Group 3 (n=31)"
+    _sizes = sigclust_groups.value_counts()
+    sigclust_vs_pam50_percent.index = [
+        f"Unassigned (n={_sizes[g]})" if g == 0 else f"Group {g} (n={_sizes[g]})"
+        for g in sigclust_vs_pam50_percent.index
+    ]
+    sigclust_vs_pam50_percent = sigclust_vs_pam50_percent.rename_axis("cluster").reset_index()
+
+    mo.ui.table(
+        sigclust_vs_pam50_percent,
+        format_mapping={
+            _column: "{:.1f}%" for _column in sigclust_vs_pam50_percent.columns if _column != "cluster"
+        },
+        style_cell=green_by_percent,
+        selection=None,
+        show_column_summaries=False,
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### Prototype samples
+    A sample is a **prototype** when it is in a final group *and* its PAM50 subtype is
+    that group's most common subtype. These are the "clear-cut" samples; Parker et al.
+    kept 122 of 189 this way.
+    """)
+    return
+
+
+@app.cell
+def _(pd, sigclust_groups, sigclust_pam50):
+    # Most common PAM50 subtype in each final group
+    sigclust_main_subtype = (
+        sigclust_pam50[sigclust_groups > 0]
+        .groupby(sigclust_groups[sigclust_groups > 0])
+        .agg(lambda labels: labels.value_counts().index[0])
+    )
+
+    sigclust_is_prototype = (sigclust_groups > 0) & (
+        sigclust_pam50 == sigclust_groups.map(sigclust_main_subtype)
+    )
+    sigclust_prototype_ids = sigclust_is_prototype[sigclust_is_prototype].index
+
+    # How many prototypes per subtype
+    pd.crosstab(
+        sigclust_pam50,
+        sigclust_is_prototype.map({True: "prototype", False: "not prototype"}),
+        margins=True,
     )
     return
 
