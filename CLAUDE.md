@@ -9,3 +9,5 @@ New notebooks should use marimo and use the marimo's UI tools if possible.
 
 Marimo naming convention: every meaningful variable (tables, masks, subsets, results such as `tumour_obs`, `genes`, `patients`) gets a unique global name so it can be used from any cell; only loop counters and throwaway temporaries (`_i`, `_path`, `_table` inside a loop, `_start` for a timer) start with `_`. Names inside a function body are already local and need no `_`.
 
+
+Selected genes via feature_selection are in Processed/limma_genes.csv
