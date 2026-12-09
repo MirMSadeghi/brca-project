@@ -273,13 +273,63 @@ def _(de_tables, pd):
     N_values = [10, 20, 50, 100, 200]
 
     pd.Series({n: len(limma_n(n)) for n in N_values}, name="genes in limmaN")
-    return (limma_n,)
+    return N_values, limma_n
 
 
 @app.cell
 def _(limma_n, train_adata):
     limma50_table = train_adata.var.loc[limma_n(50), ["gene_name"]]
     limma50_table
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## Save the limmaN gene lists to a CSV
+
+    We write the genes to a CSV so another script (for example the model training script) can load them without rerunning limma.
+
+    The file has **one row per gene** that appears in at least one limmaN list:
+    - **gene_id**: the Ensembl ID, which is the column name in the AnnData object (`adata.var_names`)
+    - **gene_name**: the gene symbol, easier for people to read
+    - **limma10, limma20, ...**: `True` if the gene is in that list. Every gene in limma10 is also in limma20 and so on, because a bigger N only adds genes.
+
+    To use it in another script:
+    ```python
+    genes = pd.read_csv("Processed/limma_genes.csv")
+    limma50_ids = genes.loc[genes["limma50"], "gene_id"].tolist()
+    X = adata[:, limma50_ids]
+    ```
+
+    **Watch out:** these genes were picked using only the **training** patients. The other script has to use the same train/test split (same `test_size`, `stratify` and `random_state=42`). If not, some test patients will have helped choose the genes, and that leaks information into the test score.
+    """)
+    return
+
+
+@app.cell
+def _(DATA_FILE, N_values, limma_n, mo, pd, train_adata):
+    # the biggest N holds every gene, since each smaller list sits inside it
+    _all_ids = limma_n(max(N_values))
+
+    # start with the gene IDs and their symbols
+    limma_genes_table = pd.DataFrame({
+        "gene_id": _all_ids,
+        "gene_name": train_adata.var.loc[_all_ids, "gene_name"].to_numpy(),
+    })
+
+    # one True/False column per N: is this gene in limmaN?
+    for _n in N_values:
+        limma_genes_table[f"limma{_n}"] = limma_genes_table["gene_id"].isin(limma_n(_n))
+
+    # save the CSV in the same folder as the AnnData file
+    LIMMA_GENES_FILE = DATA_FILE.rsplit("/", 1)[0] + "/limma_genes.csv"
+    limma_genes_table.to_csv(LIMMA_GENES_FILE, index=False)  # index=False: the row numbers are not data
+
+    mo.vstack([
+        mo.md(f"Saved **{len(limma_genes_table)}** genes to `{LIMMA_GENES_FILE}`"),
+        limma_genes_table,
+    ])
     return
 
 
