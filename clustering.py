@@ -24,6 +24,7 @@ app = marimo.App()
 def _(mo):
     mo.md(r"""
     # Hierarchical clustering to reproduce PAM50
+    mean filter → top 2,000 most variable genes → median-centre → correlation distance → average linkage (create tree)
     """)
     return
 
@@ -361,7 +362,7 @@ def _(mo, pd, sample_clusters, samples):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ## SigClust on 200 training tumours (Parker et al. 2009 style)
+    ## Identify "real" clusters using SigClust
 
     Parker et al. clustered 189 tumours (median-centred genes, Pearson correlation,
     average linkage) and then "analyzed the sample dendrogram using SigClust" to find
@@ -407,8 +408,7 @@ def _():
 
 @app.cell
 def _(N_SIGCLUST_SAMPLES, SIGCLUST_SEED, samples, train_test_split):
-    # Same split as feature_selection.py: same samples, same settings, so the same
-    # 776 training and 195 test tumours. Only the training tumours are used here.
+    # Same split as feature_selection.py
     sigclust_train_ids, _test_ids = train_test_split(
         samples.obs_names,
         test_size=0.2,
