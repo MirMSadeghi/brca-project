@@ -73,7 +73,10 @@ def _(cohort_adata, sk):
 
     # split
     train_ids, test_ids = sk.model_selection.train_test_split(
-        cohort_adata.obs_names,
+        # .to_numpy() turns the sample names into a plain NumPy array: with pandas 3
+        # + pyarrow, obs_names is an Arrow-backed string Index that train_test_split
+        # cannot pick rows out of by integer position (it crashes with a TypeError)
+        cohort_adata.obs_names.to_numpy(),
         test_size=0.2,
         stratify=cohort_adata.obs["pam50"],
         random_state=42,
