@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          "mlartifacts/7f674ed0ea7c4ebbaa004d5d90c5ca08/artifacts/estimator.html"
+        ],
+        "createdAt": "2026-12-09T09:32:34.901Z",
+        "reason": "Claude: file is MLflow/scikit-learn generated estimator HTML artifact, not project design code"
+      }
+    ]
+  }
+}
