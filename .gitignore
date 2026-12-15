@@ -5,3 +5,5 @@ Labels/
 Processed/
 __marimo__/
 __pycache__/
+mlflow.db
+mlartifacts/
