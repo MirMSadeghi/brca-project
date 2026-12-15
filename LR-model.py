@@ -68,7 +68,10 @@ def _(DATA_FILE, PROJECT_ROOT, ad, pd, train_test_split):
     cohort_adata = adata[(adata.obs["pam50"].notnull()) & (adata.obs["tissue_type"] == "Tumor")]
 
     train_ids, test_ids = train_test_split(
-        cohort_adata.obs_names,
+        # .to_numpy() turns the sample names into a plain NumPy array: with pandas 3
+        # + pyarrow, obs_names is an Arrow-backed string Index that train_test_split
+        # cannot pick rows out of by integer position (it crashes with a TypeError)
+        cohort_adata.obs_names.to_numpy(),
         test_size=0.2,
         stratify=cohort_adata.obs["pam50"],
         random_state=42,
@@ -165,7 +168,6 @@ def _(
         )
 
     grid.fit(X_train, y_train)
-
     return (grid,)
 
 
